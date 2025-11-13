@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../co
 import { toast } from "sonner";
 import { API, setAuthToken } from "../App";
 import { GraduationCap, ArrowLeft } from "lucide-react";
+import CountrySelect from "../components/CountrySelect";
 
 export default function StudentAuth({ setUser }) {
   const navigate = useNavigate();
@@ -16,7 +17,9 @@ export default function StudentAuth({ setUser }) {
   const [formData, setFormData] = useState({
     name: "",
     email: "",
-    password: ""
+    password: "",
+    country: "US",
+    currency: "USD"
   });
 
   const handleSubmit = async (e) => {
