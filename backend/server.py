@@ -35,6 +35,18 @@ security = HTTPBearer()
 SECRET_KEY = os.environ.get('JWT_SECRET', 'educhain-secret-key-2024')
 ALGORITHM = "HS256"
 
+# Currency conversion rates (simplified - in production use a real API)
+CURRENCY_RATES = {
+    "USD": 1.0,
+    "EUR": 0.92,
+    "GBP": 0.79,
+    "INR": 83.12,
+    "CAD": 1.36,
+    "AUD": 1.52,
+    "JPY": 149.50,
+    "CNY": 7.24
+}
+
 # Helper functions
 def hash_password(password: str) -> str:
     return pwd_context.hash(password)
@@ -52,6 +64,14 @@ def generate_blockchain_hash(data: str) -> str:
     """Simulate blockchain transaction hash"""
     random_salt = secrets.token_hex(16)
     return hashlib.sha256(f"{data}{random_salt}".encode()).hexdigest()
+
+def convert_currency(amount: float, from_currency: str, to_currency: str) -> float:
+    """Convert amount from one currency to another"""
+    if from_currency == to_currency:
+        return amount
+    # Convert to USD first, then to target currency
+    usd_amount = amount / CURRENCY_RATES.get(from_currency, 1.0)
+    return usd_amount * CURRENCY_RATES.get(to_currency, 1.0)
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
@@ -76,6 +96,8 @@ class UserRegister(BaseModel):
     email: EmailStr
     password: str
     role: str  # "student" or "donor"
+    country: str = "US"
+    currency: str = "USD"
     profile_image: Optional[str] = None
 
 class UserLogin(BaseModel):
@@ -89,6 +111,8 @@ class User(BaseModel):
     name: str
     email: EmailStr
     role: str
+    country: str = "US"
+    currency: str = "USD"
     profile_image: Optional[str] = None
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -97,16 +121,19 @@ class FundingRequestCreate(BaseModel):
     description: str
     amount_needed: float
     category: str  # "exam_fees", "transport", "internet", "books", "other"
+    currency: str = "USD"
 
 class FundingRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     student_id: str
     student_name: str
+    student_country: str = "US"
     title: str
     description: str
     amount_needed: float
     amount_raised: float = 0.0
+    currency: str = "USD"
     category: str
     status: str = "active"  # "active", "completed", "closed"
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -115,6 +142,7 @@ class FundingRequest(BaseModel):
 class DonationCreate(BaseModel):
     request_id: str
     amount: float
+    currency: str = "USD"
     payment_method: str  # "upi", "card", "netbanking"
 
 class Donation(BaseModel):
@@ -122,9 +150,12 @@ class Donation(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     donor_id: str
     donor_name: str
+    donor_country: str = "US"
     request_id: str
     student_id: str
     amount: float
+    currency: str = "USD"
+    amount_usd: float  # Normalized to USD for comparison
     payment_method: str
     transaction_hash: str
     timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -137,6 +168,7 @@ class BlockchainRecord(BaseModel):
     from_wallet: str
     to_wallet: str
     amount: float
+    currency: str = "USD"
     timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     verified: bool = True
 
@@ -153,6 +185,8 @@ async def register(user_data: UserRegister):
         name=user_data.name,
         email=user_data.email,
         role=user_data.role,
+        country=user_data.country,
+        currency=user_data.currency,
         profile_image=user_data.profile_image
     )
     
@@ -207,9 +241,11 @@ async def create_request(request_data: FundingRequestCreate, current_user: dict 
     request = FundingRequest(
         student_id=current_user['id'],
         student_name=current_user['name'],
+        student_country=current_user.get('country', 'US'),
         title=request_data.title,
         description=request_data.description,
         amount_needed=request_data.amount_needed,
+        currency=request_data.currency,
         category=request_data.category,
         blockchain_hash=blockchain_hash
     )
@@ -249,6 +285,10 @@ async def create_donation(donation_data: DonationCreate, current_user: dict = De
     if request['status'] != 'active':
         raise HTTPException(status_code=400, detail="This request is no longer accepting donations")
     
+    # Convert donation amount to request currency for comparison
+    converted_amount = convert_currency(donation_data.amount, donation_data.currency, request['currency'])
+    amount_usd = convert_currency(donation_data.amount, donation_data.currency, 'USD')
+    
     # Generate blockchain transaction hash
     transaction_hash = generate_blockchain_hash(
         f"{current_user['id']}{donation_data.request_id}{donation_data.amount}{datetime.now(timezone.utc).isoformat()}"
@@ -258,17 +298,20 @@ async def create_donation(donation_data: DonationCreate, current_user: dict = De
     donation = Donation(
         donor_id=current_user['id'],
         donor_name=current_user['name'],
+        donor_country=current_user.get('country', 'US'),
         request_id=donation_data.request_id,
         student_id=request['student_id'],
         amount=donation_data.amount,
+        currency=donation_data.currency,
+        amount_usd=amount_usd,
         payment_method=donation_data.payment_method,
         transaction_hash=transaction_hash
     )
     
     await db.donations.insert_one(donation.model_dump())
     
-    # Update request amount_raised
-    new_amount = request['amount_raised'] + donation_data.amount
+    # Update request amount_raised (in request's currency)
+    new_amount = request['amount_raised'] + converted_amount
     update_data = {"amount_raised": new_amount}
     
     # Mark as completed if goal reached
@@ -285,7 +328,8 @@ async def create_donation(donation_data: DonationCreate, current_user: dict = De
         transaction_hash=transaction_hash,
         from_wallet=f"donor_{current_user['id'][:8]}",
         to_wallet=f"student_{request['student_id'][:8]}",
-        amount=donation_data.amount
+        amount=donation_data.amount,
+        currency=donation_data.currency
     )
     
     await db.blockchain_records.insert_one(blockchain_record.model_dump())
@@ -318,6 +362,24 @@ async def get_blockchain_records():
     records = await db.blockchain_records.find({}, {"_id": 0}).sort("timestamp", -1).to_list(100)
     return records
 
+# Currency Routes
+@api_router.get("/currencies")
+async def get_currencies():
+    return {
+        "currencies": list(CURRENCY_RATES.keys()),
+        "rates": CURRENCY_RATES
+    }
+
+@api_router.get("/convert")
+async def convert_currency_endpoint(amount: float, from_currency: str, to_currency: str):
+    converted = convert_currency(amount, from_currency, to_currency)
+    return {
+        "original_amount": amount,
+        "from_currency": from_currency,
+        "converted_amount": round(converted, 2),
+        "to_currency": to_currency
+    }
+
 # Stats Routes
 @api_router.get("/stats")
 async def get_stats():
@@ -326,9 +388,9 @@ async def get_stats():
     total_requests = await db.funding_requests.count_documents({})
     active_requests = await db.funding_requests.count_documents({"status": "active"})
     
-    # Calculate total donations
+    # Calculate total donations in USD
     donations = await db.donations.find({}, {"_id": 0}).to_list(10000)
-    total_donated = sum(d['amount'] for d in donations)
+    total_donated = sum(d.get('amount_usd', d['amount']) for d in donations)
     
     return {
         "total_students": total_students,
