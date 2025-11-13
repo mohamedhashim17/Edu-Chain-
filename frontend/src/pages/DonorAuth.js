@@ -73,18 +73,30 @@ export default function DonorAuth({ setUser }) {
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
               {!isLogin && (
-                <div className="space-y-2">
-                  <Label htmlFor="name">Full Name</Label>
-                  <Input
-                    id="name"
-                    type="text"
-                    placeholder="Enter your full name"
-                    value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    required
-                    data-testid="donor-name-input"
+                <>
+                  <div className="space-y-2">
+                    <Label htmlFor="name">Full Name</Label>
+                    <Input
+                      id="name"
+                      type="text"
+                      placeholder="Enter your full name"
+                      value={formData.name}
+                      onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                      required
+                      data-testid="donor-name-input"
+                    />
+                  </div>
+
+                  <CountrySelect
+                    value={formData.country}
+                    onChange={(value) => {
+                      const country = value;
+                      const currencies = { US: "USD", GB: "GBP", EU: "EUR", IN: "INR", CA: "CAD", AU: "AUD", JP: "JPY", CN: "CNY" };
+                      setFormData({ ...formData, country, currency: currencies[country] || "USD" });
+                    }}
+                    label="Country"
                   />
-                </div>
+                </>
               )}
 
               <div className="space-y-2">
